@@ -6,10 +6,10 @@ import { test } from "node:test";
 import { FileAuthStore, InMemoryAuthStore, extractBearerToken } from "./auth-store.js";
 
 test("auth rejects missing, invalid, and revoked device tokens", () => {
-  const auth = new InMemoryAuthStore({ token: "user-token", userId: "u1" });
+  const auth = new InMemoryAuthStore({ token: "u-cred", userId: "u1" });
   assert.equal(auth.authenticateUser(undefined), null);
   assert.equal(auth.authenticateUser("bad"), null);
-  assert.equal(auth.authenticateUser("user-token"), "u1");
+  assert.equal(auth.authenticateUser("u-cred"), "u1");
 
   const { code } = auth.createPairingCode("u1");
   const issued = auth.exchangePairingCode(code, "MacBook");
@@ -19,8 +19,41 @@ test("auth rejects missing, invalid, and revoked device tokens", () => {
   assert.equal(auth.authenticateDevice(issued.deviceToken), null);
 });
 
+test("auth creates managed users and revokable user tokens", () => {
+  const auth = new InMemoryAuthStore({ token: "adm", userId: "admin" });
+  const user = auth.createUser({ name: "Ada Lovelace", email: "ada@example.com" });
+  const issued = auth.issueUserToken(user.userId, { label: "cli" });
+
+  assert.equal(auth.getUser("admin")?.plan, "unlimited");
+  assert.equal(user.plan, "free");
+  assert.match(issued.userToken, /^gsd_usr_/);
+  assert.equal(auth.authenticateUser(issued.userToken), user.userId);
+  assert.deepEqual(auth.listUserTokens(user.userId).map((token) => ({
+    tokenId: token.tokenId,
+    userId: token.userId,
+    label: token.label,
+    revoked: token.revoked,
+  })), [{
+    tokenId: issued.tokenId,
+    userId: user.userId,
+    label: "cli",
+    revoked: undefined,
+  }]);
+
+  assert.equal(auth.revokeUserTokenById(issued.tokenId), true);
+  assert.equal(auth.authenticateUser(issued.userToken), null);
+});
+
+test("disabled users cannot authenticate or pair runtimes", () => {
+  const auth = new InMemoryAuthStore({ token: "u-cred", userId: "u1" });
+  auth.updateUser("u1", { disabled: true });
+
+  assert.equal(auth.authenticateUser("u-cred"), null);
+  assert.throws(() => auth.createPairingCode("u1"), /disabled user/);
+});
+
 test("pairing code is one-time use", () => {
-  const auth = new InMemoryAuthStore({ token: "user-token", userId: "u1" });
+  const auth = new InMemoryAuthStore({ token: "u-cred", userId: "u1" });
   const { code } = auth.createPairingCode("u1");
   auth.exchangePairingCode(code);
   assert.throws(() => auth.exchangePairingCode(code), /invalid or expired/);
@@ -37,15 +70,15 @@ test("extractBearerToken parses bearer auth header", () => {
 test("file auth store persists user and device auth without raw tokens", () => {
   const dir = mkdtempSync(join(tmpdir(), "gsd-cloud-auth-"));
   const storePath = join(dir, "auth.json");
-  const first = new FileAuthStore(storePath, { token: "user-token", userId: "u1" });
-  assert.equal(first.authenticateUser("user-token"), "u1");
+  const first = new FileAuthStore(storePath, { token: "u-cred", userId: "u1" });
+  assert.equal(first.authenticateUser("u-cred"), "u1");
 
   const { code } = first.createPairingCode("u1");
   const issued = first.exchangePairingCode(code, "Laptop");
   assert.equal(first.authenticateDevice(issued.deviceToken)?.runtimeName, "Laptop");
 
   const raw = readFileSync(storePath, "utf8");
-  assert.doesNotMatch(raw, /user-token/);
+  assert.doesNotMatch(raw, /u-cred/);
   assert.doesNotMatch(raw, new RegExp(issued.deviceToken));
   assert.doesNotMatch(raw, new RegExp(code));
   const snapshot = JSON.parse(raw) as { userTokens: Array<Record<string, unknown>> };
@@ -54,7 +87,7 @@ test("file auth store persists user and device auth without raw tokens", () => {
   assert.equal(snapshot.userTokens[0]?.tokenHash, undefined);
 
   const second = new FileAuthStore(storePath);
-  assert.equal(second.authenticateUser("user-token"), "u1");
+  assert.equal(second.authenticateUser("u-cred"), "u1");
   assert.equal(second.authenticateDevice(issued.deviceToken)?.runtimeId, issued.runtimeId);
 
   assert.equal(second.revokeDeviceToken(issued.deviceToken), true);
@@ -65,7 +98,7 @@ test("file auth store persists user and device auth without raw tokens", () => {
 test("file auth store preserves unexchanged pairing codes across restart", () => {
   const dir = mkdtempSync(join(tmpdir(), "gsd-cloud-pairing-"));
   const storePath = join(dir, "auth.json");
-  const first = new FileAuthStore(storePath, { token: "user-token", userId: "u1" });
+  const first = new FileAuthStore(storePath, { token: "u-cred", userId: "u1" });
   const { code } = first.createPairingCode("u1");
 
   const second = new FileAuthStore(storePath);
